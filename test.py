@@ -33,6 +33,7 @@ MAX_HISTORY = 1000
 GITHUB_OUTPUT_CLASH = "ch"
 GITHUB_OUTPUT_V2RAY = "vy"
 GITHUB_OUTPUT_SINGBOX = "sb"
+GITHUB_TOTAL_GROUP = "GitHub节点合集"  # 5 个源全部节点合并后的单一分组名
 
 # 2. 新增 YoyaPai 独立源配置
 YOYA_CATEGORY_URL = "https://yoyapai.com/category/mianfeijiedian"
@@ -497,35 +498,33 @@ def process_github_sources():
     # 排序与写入
     processed_sources.sort(key=lambda x: x["update_time"] if x["update_time"] else "9999-99-99 99:99:99")
 
+    # 5 个源全部节点合并到一起：clash 汇总为单一分组，v2ray 合并为一份链接列表
     all_clash_proxies = []
-    our_groups = []
-    all_source_group_names = []
-    all_v2ray_nodes = ""
+    all_v2ray_links = []
 
     for src in processed_sources:
         if src["clash_nodes"]:
             all_clash_proxies.extend(src["clash_nodes"])
-            node_names = [n['name'] for n in src["clash_nodes"]]
-            group = {"name": src["group_name"], "type": "select", "proxies": node_names}
-            our_groups.append(group)
-            all_source_group_names.append(src["group_name"])
-
         if src["v2ray_text"]:
-            all_v2ray_nodes += f"\n# ===== {src['group_name']} =====\n"
-            all_v2ray_nodes += src["v2ray_text"] + "\n"
+            all_v2ray_links.extend(src["v2ray_text"].splitlines())
 
-    # 1. 输出 Clash 文件 (clash_sub.txt)
+    all_v2ray_nodes = "\n".join(all_v2ray_links)
+
+    # 1. 输出 Clash 文件 (ch)：所有节点归入同一个总分组
     if all_clash_proxies:
-        for og_group in original_proxy_groups:
-            og_group['proxies'] = all_source_group_names
+        all_node_names = [n['name'] for n in all_clash_proxies]
+        total_group = {"name": GITHUB_TOTAL_GROUP, "type": "select", "proxies": all_node_names}
 
-        final_proxy_groups = original_proxy_groups + our_groups
+        # 原始订阅里的规则组仍保留，但成员统一指向总分组
+        for og_group in original_proxy_groups:
+            og_group['proxies'] = [GITHUB_TOTAL_GROUP]
+
         final_clash_config['proxies'] = all_clash_proxies
-        final_clash_config['proxy-groups'] = final_proxy_groups
+        final_clash_config['proxy-groups'] = original_proxy_groups + [total_group]
 
         with open(GITHUB_OUTPUT_CLASH, 'w', encoding='utf-8') as f:
             yaml.safe_dump(final_clash_config, f, allow_unicode=True, sort_keys=False)
-        print(f"🎉 [GitHub源] Clash 写入完成 -> {GITHUB_OUTPUT_CLASH} (共 {len(all_clash_proxies)} 个节点)")
+        print(f"🎉 [GitHub源] Clash 写入完成 -> {GITHUB_OUTPUT_CLASH} (共 {len(all_clash_proxies)} 个节点，统一归入「{GITHUB_TOTAL_GROUP}」)")
 
     # 2. 输出 V2Ray 文件 (v2ray_sub.txt)
     if all_v2ray_nodes.strip():
@@ -537,27 +536,24 @@ def process_github_sources():
     # 3. 输出 Sing-box 文件 (singbox.json)
     if all_clash_proxies:
         singbox_outbounds = []
-        singbox_source_groups = []
+        all_tags = []
         skipped = 0
 
-        for src in processed_sources:
-            if not src["clash_nodes"]: continue
-            src_tags = []
-            for node in src["clash_nodes"]:
-                sb_node = convert_clash_to_singbox(node)
-                if sb_node:
-                    singbox_outbounds.append(sb_node)
-                    src_tags.append(sb_node['tag'])
-                else:
-                    skipped += 1
-            if src_tags:
-                singbox_source_groups.append({
-                    "type": "selector",
-                    "tag": src["group_name"],
-                    "outbounds": src_tags,
-                })
+        # 不再按源建 selector，全部节点归入同一个总分组
+        for node in all_clash_proxies:
+            sb_node = convert_clash_to_singbox(node)
+            if sb_node:
+                singbox_outbounds.append(sb_node)
+                all_tags.append(sb_node['tag'])
+            else:
+                skipped += 1
 
         if singbox_outbounds:
+            singbox_source_groups = [{
+                "type": "selector",
+                "tag": GITHUB_TOTAL_GROUP,
+                "outbounds": all_tags,
+            }]
             singbox_config = build_full_singbox_config(singbox_outbounds, source_groups=singbox_source_groups)
             with open(GITHUB_OUTPUT_SINGBOX, 'w', encoding='utf-8') as f:
                 json.dump(singbox_config, f, indent=2, ensure_ascii=False)
